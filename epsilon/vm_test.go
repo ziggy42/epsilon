@@ -17,6 +17,7 @@ package epsilon
 import (
 	"bytes"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/ziggy42/epsilon/internal/wabt"
@@ -1535,5 +1536,56 @@ func TestUninitializedFuncrefLeak(t *testing.T) {
 			t.Fatalf("module B successfully called module A's private function")
 		}
 		t.Fatalf("expected trap due to uninitialized funcref")
+	}
+}
+
+// nestedCountdownWat returns a recursive countdown whose body sits inside
+// depth nested blocks.
+func nestedCountdownWat(depth int) string {
+	return `(module
+		(func $f (export "f") (param i32) (result i32)
+			` + strings.Repeat("(block ", depth) + `
+			(if (i32.eqz (local.get 0)) (then (return (i32.const 0))))
+			(return (i32.add
+				(call $f (i32.sub (local.get 0) (i32.const 1)))
+				(i32.const 1)))
+			` + strings.Repeat(")", depth) + `
+			(i32.const -1))
+	)`
+}
+
+func TestDeepBlockNestingDoesNotAllocate(t *testing.T) {
+	allocs := func(depth int) float64 {
+		instance, err := instantiate(nestedCountdownWat(depth), nil, nil)
+		if err != nil {
+			t.Fatalf("failed to create vm: %v", err)
+		}
+		return testing.AllocsPerRun(100, func() {
+			if _, err := instance.Invoke("f", int32(10)); err != nil {
+				t.Fatalf("failed to invoke: %v", err)
+			}
+		})
+	}
+
+	flat, nested := allocs(0), allocs(40)
+	if nested != flat {
+		t.Fatalf("nested allocs = %v, flat allocs = %v", nested, flat)
+	}
+}
+
+func TestControlStackCacheOverflow(t *testing.T) {
+	config := DefaultConfig()
+	config.CallStackPreallocationSize = 2
+	instance, err := instantiate(nestedCountdownWat(20), nil, &config)
+	if err != nil {
+		t.Fatalf("failed to create vm: %v", err)
+	}
+
+	result, err := instance.Invoke("f", int32(50))
+	if err != nil {
+		t.Fatalf("failed to invoke: %v", err)
+	}
+	if result[0] != int32(50) {
+		t.Fatalf("expected 50, got %v", result[0])
 	}
 }

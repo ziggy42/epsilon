@@ -100,6 +100,8 @@ type vm struct {
 	localsTop int
 	config    Config
 	fuel      uint64
+	// controlTop is the bump allocation cursor into controlStackCache.
+	controlTop int
 }
 
 func newVm(config Config) *vm {
@@ -257,10 +259,6 @@ func (vm *vm) invokeWasmFunction(function *wasmFunction) error {
 		return errCallStackExhausted
 	}
 
-	// Unlike locals, the control stack uses a fixed per-depth slot; only depths
-	// within the preallocated range are cached, and deeper calls use the heap.
-	useControlStackCache := vm.callDepth < vm.config.CallStackPreallocationSize
-
 	numParams := len(function.functionType.ParamTypes)
 	numLocals := numParams + len(function.code.locals)
 
@@ -292,13 +290,15 @@ func (vm *vm) invokeWasmFunction(function *wasmFunction) error {
 	copy(locals[:numParams], vm.stack.data[newLen:])
 	vm.stack.data = vm.stack.data[:newLen]
 
+	// Carved like locals. The cap stops appends from reaching the next frame.
+	controlMark := vm.controlTop
+	controlDepth := int(max(function.code.maxControlDepth, 1))
 	var controlStack []controlFrame
-	if useControlStackCache {
-		// Use part of the cache for the control stack to avoid allocations.
-		blockDepth := vm.callDepth * controlStackCacheSlotSize
-		// Slice cap to prevent appending into the next slot.
-		max := blockDepth + controlStackCacheSlotSize
-		controlStack = vm.controlStackCache[blockDepth:blockDepth:max]
+	if end := controlMark + controlDepth; end <= len(vm.controlStackCache) {
+		controlStack = vm.controlStackCache[controlMark:controlMark:end]
+		vm.controlTop = end
+	} else {
+		controlStack = make([]controlFrame, 0, controlDepth)
 	}
 	controlStack = append(controlStack, controlFrame{
 		isLoop:         false,
@@ -321,6 +321,7 @@ func (vm *vm) invokeWasmFunction(function *wasmFunction) error {
 	// reuse. When the locals overflowed to the heap instead, the cursor never
 	// advanced and this write is a no-op.
 	vm.localsTop = localsMark
+	vm.controlTop = controlMark
 	return err
 }
 

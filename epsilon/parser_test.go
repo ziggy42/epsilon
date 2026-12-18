@@ -68,8 +68,9 @@ func TestParseExportedFunction(t *testing.T) {
 					uint64(i32Add),
 					uint64(end),
 				},
-				jumpCache:     nil,
-				jumpElseCache: nil,
+				jumpCache:       nil,
+				jumpElseCache:   nil,
+				maxControlDepth: 1,
 			},
 		},
 		exports: []export{
@@ -125,6 +126,25 @@ func TestParseLocals(t *testing.T) {
 			expectedLocals,
 			module.funcs[0].locals,
 		)
+	}
+}
+
+func TestParseMaxControlDepth(t *testing.T) {
+	wat := `(module
+		(func)
+		(func (block) (block))
+		(func (block (loop (if (i32.const 0) (then (block))))))
+	)`
+
+	module, err := parseModule(wat)
+	if err != nil {
+		t.Fatalf("parsing module failed: %v", err)
+	}
+
+	for i, want := range []uint32{1, 2, 5} {
+		if got := module.funcs[i].maxControlDepth; got != want {
+			t.Errorf("func %d maxControlDepth = %d, want %d", i, got, want)
+		}
 	}
 }
 
