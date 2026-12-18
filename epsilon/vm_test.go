@@ -17,6 +17,7 @@ package epsilon
 import (
 	"bytes"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/ziggy42/epsilon/internal/wabt"
@@ -1535,5 +1536,119 @@ func TestUninitializedFuncrefLeak(t *testing.T) {
 			t.Fatalf("module B successfully called module A's private function")
 		}
 		t.Fatalf("expected trap due to uninitialized funcref")
+	}
+}
+
+// nestedCountdownWat returns a recursive countdown whose body sits inside
+// depth nested blocks.
+func nestedCountdownWat(depth int) string {
+	return `(module
+		(func $f (export "f") (param i32) (result i32)
+			` + strings.Repeat("(block ", depth) + `
+			(if (i32.eqz (local.get 0)) (then (return (i32.const 0))))
+			(return (i32.add
+				(call $f (i32.sub (local.get 0) (i32.const 1)))
+				(i32.const 1)))
+			` + strings.Repeat(")", depth) + `
+			(i32.const -1))
+	)`
+}
+
+func TestDeepBlockNestingDoesNotAllocate(t *testing.T) {
+	allocs := func(depth int) float64 {
+		instance, err := instantiate(nestedCountdownWat(depth), nil, nil)
+		if err != nil {
+			t.Fatalf("failed to create vm: %v", err)
+		}
+		return testing.AllocsPerRun(100, func() {
+			if _, err := instance.Invoke("f", int32(10)); err != nil {
+				t.Fatalf("failed to invoke: %v", err)
+			}
+		})
+	}
+
+	flat, nested := allocs(0), allocs(40)
+	if nested != flat {
+		t.Fatalf("nested allocs = %v, flat allocs = %v", nested, flat)
+	}
+}
+
+func TestControlStackCacheOverflow(t *testing.T) {
+	config := DefaultConfig()
+	config.CallStackPreallocationSize = 2
+	instance, err := instantiate(nestedCountdownWat(20), nil, &config)
+	if err != nil {
+		t.Fatalf("failed to create vm: %v", err)
+	}
+
+	result, err := instance.Invoke("f", int32(50))
+	if err != nil {
+		t.Fatalf("failed to invoke: %v", err)
+	}
+	if result[0] != int32(50) {
+		t.Fatalf("expected 50, got %v", result[0])
+	}
+}
+
+func TestNewVmDoesNotPreallocateCaches(t *testing.T) {
+	vm := newVm(DefaultConfig())
+	if len(vm.localsCache) != 0 || len(vm.controlStackCache) != 0 {
+		t.Fatalf(
+			"caches preallocated: locals %d, control %d",
+			len(vm.localsCache),
+			len(vm.controlStackCache),
+		)
+	}
+}
+
+// keptLocalSumWat is a recursive sum that holds a local across each call
+// inside nested blocks, so cache growth mid recursion would corrupt it.
+const keptLocalSumWat = `(module
+	(func $f (export "f") (param i32) (result i32) (local i32)
+		(block (block (block
+			(if (i32.eqz (local.get 0)) (then (return (i32.const 0))))
+			(local.set 1 (local.get 0))
+			(return (i32.add
+				(call $f (i32.sub (local.get 0) (i32.const 1)))
+				(local.get 1)))
+		)))
+		(i32.const -1))
+)`
+
+func TestCacheGrowthKeepsCallerFrames(t *testing.T) {
+	for _, size := range []int{DefaultCallStackPreallocationSize, 40} {
+		config := DefaultConfig()
+		config.CallStackPreallocationSize = size
+		wasm, err := wabt.Wat2Wasm(keptLocalSumWat)
+		if err != nil {
+			t.Fatalf("wat2wasm failed: %v", err)
+		}
+		module, err := newParser(bytes.NewReader(wasm), config).parse()
+		if err != nil {
+			t.Fatalf("parse failed: %v", err)
+		}
+		vm := newVm(config)
+		instance, err := vm.instantiate(module, nil)
+		if err != nil {
+			t.Fatalf("instantiate failed: %v", err)
+		}
+
+		result, err := instance.Invoke("f", int32(300))
+		if err != nil {
+			t.Fatalf("size %d: failed to invoke: %v", size, err)
+		}
+		if result[0] != int32(45150) {
+			t.Fatalf("size %d: expected 45150, got %v", size, result[0])
+		}
+
+		localsLimit := size * localsCacheSlotSize
+		controlLimit := size * controlStackCacheSlotSize
+		if len(vm.localsCache) == 0 || len(vm.localsCache) > localsLimit {
+			t.Fatalf("size %d: locals cache %d", size, len(vm.localsCache))
+		}
+		if len(vm.controlStackCache) == 0 ||
+			len(vm.controlStackCache) > controlLimit {
+			t.Fatalf("size %d: control cache %d", size, len(vm.controlStackCache))
+		}
 	}
 }

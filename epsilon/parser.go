@@ -443,11 +443,12 @@ func (p *parser) parseFunction() (function, error) {
 	}
 
 	return function{
-		locals:        locals,
-		body:          body,
-		jumpCache:     result.jumpCache,
-		jumpElseCache: result.jumpElseCache,
-		defaultLocals: defaultLocals,
+		locals:          locals,
+		body:            body,
+		jumpCache:       result.jumpCache,
+		jumpElseCache:   result.jumpElseCache,
+		maxControlDepth: result.maxControlDepth,
+		defaultLocals:   defaultLocals,
 	}, nil
 }
 
@@ -973,9 +974,10 @@ type controlEntry struct {
 
 // bytecodeResult contains the parsed bytecode and precomputed jump caches.
 type bytecodeResult struct {
-	bytecode      []uint64
-	jumpCache     map[uint32]uint32
-	jumpElseCache map[uint32]uint32
+	bytecode        []uint64
+	jumpCache       map[uint32]uint32
+	jumpElseCache   map[uint32]uint32
+	maxControlDepth uint32
 }
 
 // readCode decodes a sequence of WASM instructions into the flat uint64
@@ -1003,6 +1005,7 @@ func (p *parser) readCode(
 	var jumpElseCache map[uint32]uint32
 
 	controlStack := []controlEntry{}
+	maxBlockDepth := 0
 	var lastOp opcode
 
 	for {
@@ -1038,6 +1041,7 @@ func (p *parser) readCode(
 				opcode: opcodeVal,
 				pc:     uint32(len(bytecode)),
 			})
+			maxBlockDepth = max(maxBlockDepth, len(controlStack))
 		case elseOp:
 			if len(controlStack) > 0 {
 				top := &controlStack[len(controlStack)-1]
@@ -1269,9 +1273,10 @@ func (p *parser) readCode(
 	}
 
 	return bytecodeResult{
-		bytecode:      bytecode,
-		jumpCache:     jumpCache,
-		jumpElseCache: jumpElseCache,
+		bytecode:        bytecode,
+		jumpCache:       jumpCache,
+		jumpElseCache:   jumpElseCache,
+		maxControlDepth: uint32(maxBlockDepth) + 1,
 	}, nil
 }
 
