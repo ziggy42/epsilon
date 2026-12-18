@@ -34,6 +34,7 @@ var (
 const (
 	controlStackCacheSlotSize = 14 // Control stack slot size per call frame.
 	localsCacheSlotSize       = 12 // Locals slot size per call frame.
+	minCacheSize              = 64 // Smallest cache allocated on first growth.
 )
 
 // store holds the vm-wide state that must be addressable by index across module
@@ -105,16 +106,21 @@ type vm struct {
 }
 
 func newVm(config Config) *vm {
-	ctrlCacheSize := config.CallStackPreallocationSize * controlStackCacheSlotSize
-	localsCacheSize := config.CallStackPreallocationSize * localsCacheSlotSize
 	return &vm{
-		store:             &store{},
-		stack:             newValueStack(),
-		controlStackCache: make([]controlFrame, ctrlCacheSize),
-		localsCache:       make([]value, localsCacheSize),
-		config:            config,
-		fuel:              config.Fuel,
+		store:  &store{},
+		stack:  newValueStack(),
+		config: config,
+		fuel:   config.Fuel,
 	}
+}
+
+// growCache returns a new cache with room for need entries, or cache itself
+// when need is over limit.
+func growCache[T any](cache []T, need, limit int) []T {
+	if need > limit {
+		return cache
+	}
+	return make([]T, min(max(need, 2*len(cache), minCacheSize), limit))
 }
 
 func (vm *vm) instantiate(
@@ -265,10 +271,15 @@ func (vm *vm) invokeWasmFunction(function *wasmFunction) error {
 	// Carve this frame's locals at the cursor; nested calls bump past them, so
 	// frames never overlap.
 	localsMark := vm.localsTop
+	localsEnd := localsMark + numLocals
+	if localsEnd > len(vm.localsCache) {
+		limit := vm.config.CallStackPreallocationSize * localsCacheSlotSize
+		vm.localsCache = growCache(vm.localsCache, localsEnd, limit)
+	}
 	var locals []value
-	if end := localsMark + numLocals; end <= len(vm.localsCache) {
-		locals = vm.localsCache[localsMark:end:end]
-		vm.localsTop = end
+	if localsEnd <= len(vm.localsCache) {
+		locals = vm.localsCache[localsMark:localsEnd:localsEnd]
+		vm.localsTop = localsEnd
 		// Cache slots may hold stale values from earlier calls, and WASM allows
 		// reading uninitialized locals, so zero the non-parameter locals. The
 		// parameter slots are filled from the operand stack afterward.
@@ -293,10 +304,15 @@ func (vm *vm) invokeWasmFunction(function *wasmFunction) error {
 	// Carved like locals. The cap stops appends from reaching the next frame.
 	controlMark := vm.controlTop
 	controlDepth := int(max(function.code.maxControlDepth, 1))
+	controlEnd := controlMark + controlDepth
+	if controlEnd > len(vm.controlStackCache) {
+		limit := vm.config.CallStackPreallocationSize * controlStackCacheSlotSize
+		vm.controlStackCache = growCache(vm.controlStackCache, controlEnd, limit)
+	}
 	var controlStack []controlFrame
-	if end := controlMark + controlDepth; end <= len(vm.controlStackCache) {
-		controlStack = vm.controlStackCache[controlMark:controlMark:end]
-		vm.controlTop = end
+	if controlEnd <= len(vm.controlStackCache) {
+		controlStack = vm.controlStackCache[controlMark:controlMark:controlEnd]
+		vm.controlTop = controlEnd
 	} else {
 		controlStack = make([]controlFrame, 0, controlDepth)
 	}

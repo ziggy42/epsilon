@@ -29,9 +29,8 @@ type Config struct {
 	// Default: DefaultMaxCallStackDepth.
 	MaxCallStackDepth int
 
-	// CallStackPreallocationSize is the number of call frames the VM reserves
-	// control-stack and locals buffers for up front. Calls within this depth
-	// avoid per-call heap allocation; deeper calls fall back to the heap.
+	// CallStackPreallocationSize is roughly how many call frames the VM caches.
+	// The cache grows as calls need it, and calls past it use the heap.
 	// Default: DefaultCallStackPreallocationSize.
 	CallStackPreallocationSize int
 
